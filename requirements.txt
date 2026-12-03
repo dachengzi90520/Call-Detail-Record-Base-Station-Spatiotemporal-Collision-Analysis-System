@@ -1,0 +1,9 @@
+# 话单基站时空碰撞分析 —— 运行依赖
+# 安装：D:\python312\python.exe -m pip install -r requirements.txt --target .pkgs
+#
+# 关键约束：polars 必须是 1.20.x，禁止升级到 2.x。
+#   2.x 在本机 CPU 上 import 时直接抛 "unknown feature flag 'sse3'"，无法运行。
+polars==1.20.0
+fastexcel==0.21.0
+# 导出 xlsx（科技风格样式：底色/字体/冻结/筛选/列宽）
+XlsxWriter==3.3.5
