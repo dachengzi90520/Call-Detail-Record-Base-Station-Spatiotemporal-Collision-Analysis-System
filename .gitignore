@@ -1,0 +1,22 @@
+# ===== 样例数据（不上传，含个人信息）=====
+话单数据/
+开发文档.txt
+
+# ===== 依赖与临时产物 =====
+.pkgs/
+.tmp/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# ===== 运行输出 =====
+碰撞结果/
+*.xlsx
+!requirements.xlsx
+
+# ===== 打包产物（走 GitHub Releases 分发，不进 Git 历史）=====
+发布/
+build/build/
+build/dist/
+build/*.spec.bak

@@ -1,0 +1,325 @@
+r"""话单基站时空碰撞分析系统 V1.0 —— 打包脚本（一条命令、可重复执行、幂等）。
+
+用法：
+    D:\python312\python.exe build\build.py
+
+产物：
+    发布\文件夹版\<名称>.exe  + _internal\      onedir（推荐分发形态）
+    发布\单文件版\<名称>.exe                    onefile
+    发布\使用说明.txt
+中间产物（可整目录删除）：
+    .tmp\pybuild\                                构建工作区、日志、验证副本
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILD = os.path.join(ROOT, "build")
+SPEC = os.path.join(BUILD, "app.spec")
+ICON = os.path.join(BUILD, "icon.ico")
+VERSION_FILE = os.path.join(BUILD, "version_info.txt")
+
+NAME = "话单基站时空碰撞分析系统V1.0"
+RELEASE = os.path.join(ROOT, "发布")
+TMP = os.path.join(ROOT, ".tmp")
+WORK = os.path.join(TMP, "pybuild")
+LOGS = os.path.join(WORK, "logs")
+VERIFY = os.path.join(WORK, "verify")
+PKGS = os.path.join(ROOT, ".pkgs")
+SHIM = os.path.join(TMP, "pyshim")
+README = os.path.join(RELEASE, "使用说明.txt")
+
+VERSION_TEXT = """VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 0, 0, 0),
+    prodvers=(1, 0, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0),
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          '080404b0',
+          [
+            StringStruct('CompanyName', '济宁经侦'),
+            StringStruct('FileDescription', '话单基站时空碰撞分析系统'),
+            StringStruct('FileVersion', '1.0.0.0'),
+            StringStruct('InternalName', '话单基站时空碰撞分析系统'),
+            StringStruct('LegalCopyright', '© 2026 济宁经侦 田成'),
+            StringStruct('OriginalFilename', '话单基站时空碰撞分析系统V1.0.exe'),
+            StringStruct('ProductName', '话单基站时空碰撞分析系统'),
+            StringStruct('ProductVersion', '1.0.0.0'),
+          ],
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct('Translation', [2052, 1200])]),
+  ],
+)
+"""
+
+README_TEXT = """话单基站时空碰撞分析系统 V1.0　　　© 2026 济宁经侦 田成
+
+一、双击哪个
+1. 推荐：双击「发布\\文件夹版\\话单基站时空碰撞分析系统V1.0.exe」。
+   同目录下的 _internal 文件夹是运行必需文件：不要删除、不要改名，
+   也不要只单独拷贝这一个 exe。
+2. 备用：双击「发布\\单文件版\\话单基站时空碰撞分析系统V1.0.exe」。
+   只有一个 exe，方便拷贝；首次启动需要自解压，比文件夹版慢（约 5～15 秒）。
+
+二、参数是什么（界面上）
+- 时间区间：默认 5 分钟（1～1440）。判定「同时出现」允许的时间跨度，越小越严格。
+- 同时出现号码数：默认 2（2～50）。同一基站在时间区间内至少出现多少个不同号码才输出，越大越严格。
+- 输出路径：默认存在本程序所在文件夹的「碰撞结果」子文件夹里（没有会自动建），
+  文件名 话单碰撞分析_年月日_时分秒.xlsx；也可点「浏览…」自己选别的位置。
+- 数据输入：把 xlsx 文件拖进窗口，或点「＋ 添加文件」（可一次多选、可加多次）。
+
+三、结果在哪（重要，先看这一段）
+- 真实路径以日志里的「结果文件：…」为准，完成后可点「打开输出文件夹」直接定位。
+- 默认输出目录是「程序所在目录\碰撞结果」子文件夹（不存在会自动创建）。
+  这样定是因为：火绒、360 等安全软件会拦住陌生程序往桌面、文档里写。
+- 万一目标目录被安全软件拦住，程序会「自动改存」到能写的地方，
+  并在日志和结果摘要里写明「已自动改存：<真实路径>」，结果不会丢。
+- 想直接存到桌面：先把本程序加入火绒/360 的信任区（白名单），再点「浏览…」选桌面。
+- 没加信任之前，别把输出路径选到桌面、文档这类被保护的目录。
+- 开始前若弹出「输出目录被安全软件拦截」的对话框，选「改用该路径继续」即可。
+
+四、遇到问题看哪个文档
+- 项目根目录「开发文档.txt」：数据格式、算法口径、已知限制。
+- 窗口一闪而过、报缺少 DLL 或界面打不开：请用「文件夹版」，并确认 _internal 完整。
+
+五、卸载/迁移
+- 本程序不写注册表，直接删除整个文件夹即可（文件夹版）；单文件版删掉 exe 即可。
+"""
+
+
+def say(text: str) -> None:
+    print(text, flush=True)
+
+
+def rmtree(path: str) -> None:
+    if os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def move(src: str, dst: str) -> None:
+    rmtree(dst)
+    if os.path.isfile(dst):
+        os.remove(dst)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.move(src, dst)
+
+
+def dir_size(path: str) -> tuple:
+    total = 0
+    files = 0
+    for base, _dirs, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.path.getsize(os.path.join(base, name))
+            except OSError:
+                pass
+            files += 1
+    return total, files
+
+
+def prepare_env() -> None:
+    os.makedirs(os.path.join(TMP, "temp"), exist_ok=True)
+    temp = os.path.join(TMP, "temp")
+    os.environ["TEMP"] = temp
+    os.environ["TMP"] = temp
+
+    profile = os.environ.get("USERPROFILE", "")
+    if not profile:
+        drive = os.environ.get("HOMEDRIVE", "")
+        leaf = os.environ.get("HOMEPATH", "")
+        profile = (drive + leaf) if drive and leaf else os.path.join(
+            os.environ.get("SystemDrive", "C:") + os.sep, "Users", os.environ.get("USERNAME", "user"))
+    os.environ["USERPROFILE"] = profile
+    drive, tail = os.path.splitdrive(os.path.abspath(profile))
+    if not os.environ.get("HOMEDRIVE"):
+        os.environ["HOMEDRIVE"] = drive or "C:"
+    if not os.environ.get("HOMEPATH"):
+        os.environ["HOMEPATH"] = tail or os.sep
+    os.environ.setdefault("APPDATA", os.path.join(profile, "AppData", "Roaming"))
+    os.environ.setdefault("LOCALAPPDATA", os.path.join(profile, "AppData", "Local"))
+
+    parts = [PKGS] + ([SHIM] if os.path.isdir(SHIM) else [])
+    if os.path.isdir(PKGS):
+        parts.append(os.environ.get("PYTHONPATH", ""))
+    os.environ["PYTHONPATH"] = os.pathsep.join([p for p in parts if p])
+    if PKGS not in sys.path:
+        sys.path.insert(0, PKGS)
+
+
+def make_icon(path: str) -> None:
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+
+    size = 1024
+    space = "#071019"
+    grid = "#1A8E92"
+    glow = "#2BE9E0"
+
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(canvas).rounded_rectangle(
+        [0, 0, size - 1, size - 1], radius=int(size * 0.22), fill=space)
+
+    lattice = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    pen = ImageDraw.Draw(lattice)
+    step = size / 8.0
+    wire = max(2, int(size * 0.006))
+    for idx in range(1, 8):
+        pos = idx * step
+        pen.line([(pos, 0), (pos, size)], fill=(26, 142, 146, 104), width=wire)
+        pen.line([(0, pos), (size, pos)], fill=(26, 142, 146, 104), width=wire)
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [0, 0, size - 1, size - 1], radius=int(size * 0.22), fill=255)
+    lattice.putalpha(ImageChops.multiply(lattice.getchannel("A"), mask))
+    canvas.alpha_composite(lattice)
+
+    halo = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(halo).ellipse(
+        [size * 0.30, size * 0.30, size * 0.70, size * 0.70], fill=(43, 233, 224, 38))
+    canvas.alpha_composite(halo.filter(ImageFilter.GaussianBlur(size * 0.045)))
+
+    glyph = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    pen = ImageDraw.Draw(glyph)
+    middle = size / 2.0
+    ring = size * 0.235
+    offset = size * 0.145
+    stroke = int(size * 0.030)
+    for sign in (-1, 1):
+        centre = middle + sign * offset
+        pen.ellipse([centre - ring, middle - ring, centre + ring, middle + ring],
+                    outline=glow, width=stroke)
+    pen.ellipse([middle - size * 0.115, middle - size * 0.115,
+                 middle + size * 0.115, middle + size * 0.115],
+                outline=(43, 233, 224, 210), width=int(size * 0.014))
+    pen.ellipse([middle - size * 0.072, middle - size * 0.072,
+                 middle + size * 0.072, middle + size * 0.072], fill=glow)
+    canvas.alpha_composite(glyph)
+
+    ImageDraw.Draw(canvas).rounded_rectangle(
+        [0, 0, size - 1, size - 1], radius=int(size * 0.22),
+        outline=grid, width=max(2, int(size * 0.012)))
+
+    preview = os.path.join(WORK, "icon_preview.png")
+    os.makedirs(WORK, exist_ok=True)
+    canvas.resize((256, 256), Image.LANCZOS).save(preview, format="PNG")
+    canvas.save(path, format="ICO",
+                sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    say("图标已生成：%s（含 16/24/32/48/64/128/256 尺寸，预览 %s）" % (path, preview))
+
+
+def write_version_info(path: str) -> None:
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(VERSION_TEXT)
+    say("版本信息已生成：%s" % path)
+
+
+def pyinstaller(mode: str, console: bool, distpath: str, tag: str) -> float:
+    os.makedirs(distpath, exist_ok=True)
+    os.makedirs(LOGS, exist_ok=True)
+    env = os.environ.copy()
+    env["PKG_ROOT"] = ROOT
+    env["PKG_NAME"] = NAME
+    env["PKG_MODE"] = mode
+    env["PKG_CONSOLE"] = "1" if console else "0"
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm",
+           "--distpath", distpath, "--workpath", os.path.join(WORK, "work_" + tag), SPEC]
+    log = os.path.join(LOGS, tag + ".log")
+    started = time.time()
+    with open(log, "wb") as sink:
+        proc = subprocess.run(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                              stdout=sink, stderr=sink)
+    elapsed = time.time() - started
+    if proc.returncode != 0:
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            tail = fh.read().splitlines()[-40:]
+        raise SystemExit("构建失败：%s（%.1fs）\n日志：%s\n%s"
+                         % (tag, elapsed, log, "\n".join(tail)))
+    say("  完成 %-9s %.1fs（日志 %s）" % (tag, elapsed, log))
+    return elapsed
+
+
+def report() -> None:
+    say("")
+    say("产物清单：")
+    for folder in ("文件夹版", "单文件版"):
+        path = os.path.join(RELEASE, folder)
+        exe = os.path.join(path, NAME + ".exe")
+        if os.path.isfile(exe):
+            say("  %-46s %12s B" % (exe, format(os.path.getsize(exe), ",")))
+        inner = os.path.join(path, "_internal")
+        if os.path.isdir(inner):
+            total, files = dir_size(inner)
+            say("  %-46s %12s B（%d 个文件）" % (inner + os.sep, format(total, ","), files))
+    if os.path.isfile(README):
+        say("  %-46s %12s B" % (README, format(os.path.getsize(README), ",")))
+    total, files = dir_size(RELEASE)
+    say("  发布\\ 合计：%s B / %d 个文件" % (format(total, ","), files))
+    exe = os.path.join(VERIFY, NAME + ".exe")
+    if os.path.isfile(exe):
+        total, _files = dir_size(VERIFY)
+        say("  验证副本：%s（整目录 %s B）" % (exe, format(total, ",")))
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    keep = "--keep" in argv
+    began = time.time()
+
+    prepare_env()
+    say("项目根：%s" % ROOT)
+    say("Python ：%s" % sys.executable)
+
+    if not keep:
+        rmtree(RELEASE)
+        rmtree(WORK)
+    for folder in ("文件夹版", "单文件版", "logs", "verify"):
+        os.makedirs(os.path.join(RELEASE, folder) if folder in ("文件夹版", "单文件版")
+                    else os.path.join(WORK, folder), exist_ok=True)
+
+    make_icon(ICON)
+    write_version_info(VERSION_FILE)
+    with open(README, "w", encoding="utf-8", newline="\r\n") as fh:
+        fh.write(README_TEXT)
+    say("使用说明已生成：%s" % README)
+
+    say("")
+    say("构建 onedir（文件夹版，窗口模式）…")
+    dist_dir = os.path.join(WORK, "dist_onedir")
+    pyinstaller("onedir", False, dist_dir, "onedir")
+    move(os.path.join(dist_dir, NAME), os.path.join(RELEASE, "文件夹版"))
+
+    say("构建 onefile（单文件版，窗口模式）…")
+    dist_file = os.path.join(WORK, "dist_onefile")
+    pyinstaller("onefile", False, dist_file, "onefile")
+    move(os.path.join(dist_file, NAME + ".exe"),
+         os.path.join(RELEASE, "单文件版", NAME + ".exe"))
+
+    say("构建验证副本（onedir + 控制台，供 --cli 自测）…")
+    dist_verify = os.path.join(WORK, "dist_verify")
+    pyinstaller("onedir", True, dist_verify, "verify")
+    move(os.path.join(dist_verify, NAME), VERIFY)
+
+    report()
+    say("")
+    say("总耗时 %.1fs" % (time.time() - began))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
