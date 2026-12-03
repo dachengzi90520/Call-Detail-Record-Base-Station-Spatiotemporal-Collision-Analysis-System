@@ -366,3 +366,229 @@ class FileListView(tk.Frame):
 
     def bind_double(self, handler) -> None:
         self.listbox.bind("<Double-Button-1>", handler)
+
+
+class TechDropdown(tk.Canvas):
+    """科技风自绘下拉：深底 + 青色描边，展开后的候选层同样是自绘的。
+
+    不使用 ttk.Combobox：系统灰皮肤与整体风格冲突，且高 DPI 下字体会被裁。
+    """
+
+    ROW_H = 26
+
+    def __init__(self, master, options, value=None, width: int = 136,
+                 height: int = 28, on_change=None, font: tuple = None):
+        super().__init__(master, height=height, width=width, bg=parent_bg(master),
+                         highlightthickness=0, bd=0, cursor="hand2", takefocus=0)
+        self._items = [(str(key), str(label)) for key, label in (options or [])]
+        keys = [key for key, _label in self._items]
+        self._value = value if value in keys else (keys[0] if keys else "")
+        self._on_change = on_change
+        self._font = font or ui(9, "bold")
+        self._state = "normal"
+        self._hover = False
+        self._popup = None
+        self._popup_canvas = None
+        self._popup_index = -1
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<Escape>", lambda _e: self._close_popup())
+        self._draw()
+
+    # -- 取值 --------------------------------------------------------------
+    def get_value(self):
+        return self._value
+
+    def get_label(self) -> str:
+        for key, label in self._items:
+            if key == self._value:
+                return label
+        return self._value or "—"
+
+    def set_value(self, value, notify: bool = False) -> None:
+        keys = [key for key, _label in self._items]
+        if value not in keys:
+            return
+        changed = value != self._value
+        self._value = value
+        self._draw()
+        if changed and notify and self._on_change is not None:
+            try:
+                self._on_change(value)
+            except Exception:
+                pass
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+        if state != "normal":
+            self._close_popup()
+            self._hover = False
+        self.configure(cursor="hand2" if state == "normal" else "arrow")
+        self._draw()
+
+    # -- 交互 --------------------------------------------------------------
+    def _on_enter(self, _event=None):
+        if self._state == "normal":
+            self._hover = True
+            self._draw()
+
+    def _on_leave(self, _event=None):
+        self._hover = False
+        self._draw()
+
+    def _on_click(self, _event=None):
+        if self._state != "normal":
+            return
+        if self._popup is not None:
+            self._close_popup()
+        else:
+            self._open_popup()
+
+    # -- 绘制 --------------------------------------------------------------
+    def _draw(self) -> None:
+        try:
+            self.delete("all")
+            w = max(self.winfo_width(), int(self["width"]))
+            h = max(self.winfo_height(), int(self["height"]))
+            opened = self._popup is not None
+            if self._state != "normal":
+                border, fill, fg, chev = C["border_dim"], C["panel"], C["text_mute"], C["text_mute"]
+            elif opened or self._hover:
+                border = C["accent"]
+                fill = blend(C["panel"], C["accent"], 0.14)
+                fg, chev = C["text"], C["accent"]
+            else:
+                border, fill, fg, chev = C["border"], C["panel_alt"], C["text"], C["accent_dim"]
+            self.create_rectangle(0, 0, w - 1, h - 1, fill=fill, outline=border, width=1)
+            self.create_rectangle(0, 0, 2, h - 1, fill=border, outline="")
+            self.create_text(11, h // 2, anchor="w", text=self.get_label(),
+                             fill=fg, font=self._font)
+            cx, cy = w - 13, h // 2
+            if opened:
+                self.create_line(cx - 5, cy + 2, cx, cy - 2, fill=chev, width=2)
+                self.create_line(cx, cy - 2, cx + 5, cy + 2, fill=chev, width=2)
+            else:
+                self.create_line(cx - 5, cy - 2, cx, cy + 2, fill=chev, width=2)
+                self.create_line(cx, cy + 2, cx + 5, cy - 2, fill=chev, width=2)
+        except Exception:
+            pass
+
+    # -- 候选层 ------------------------------------------------------------
+    def _open_popup(self) -> None:
+        if not self._items:
+            return
+        try:
+            width = max(self.winfo_width(), int(self["width"]))
+            rows_h = self.ROW_H * len(self._items)
+            top = tk.Toplevel(self)
+            top.overrideredirect(True)
+            top.configure(bg=C["border"])
+            try:
+                top.attributes("-topmost", True)
+            except Exception:
+                pass
+            canvas = tk.Canvas(top, width=width - 2, height=rows_h, bg=C["panel"],
+                               highlightthickness=0, bd=0, cursor="hand2")
+            canvas.pack(padx=1, pady=1)
+            x = self.winfo_rootx()
+            y = self.winfo_rooty() + self.winfo_height() + 2
+            try:
+                if y + rows_h + 2 > self.winfo_screenheight():
+                    y = max(0, self.winfo_rooty() - rows_h - 2)
+            except Exception:
+                pass
+            top.geometry("%dx%d+%d+%d" % (width, rows_h + 2, x, y))
+            self._popup, self._popup_canvas = top, canvas
+            keys = [key for key, _label in self._items]
+            self._popup_index = keys.index(self._value) if self._value in keys else -1
+            canvas.bind("<Motion>", self._popup_motion)
+            canvas.bind("<Leave>", lambda _e: self._popup_highlight(-1))
+            canvas.bind("<Button-1>", self._popup_click)
+            canvas.bind("<Escape>", lambda _e: self._close_popup())
+            top.bind("<Escape>", lambda _e: self._close_popup())
+            try:
+                top.grab_set()
+            except Exception:
+                pass
+            self._popup_draw()
+        except Exception:
+            self._popup, self._popup_canvas, self._popup_index = None, None, -1
+        self._draw()
+
+    def _popup_draw(self) -> None:
+        canvas = self._popup_canvas
+        if canvas is None:
+            return
+        canvas.delete("all")
+        width = int(canvas["width"])
+        for index, (key, label) in enumerate(self._items):
+            y0 = index * self.ROW_H
+            if index == self._popup_index:
+                fill = blend(C["panel"], C["accent"], 0.20)
+            elif key == self._value:
+                fill = blend(C["panel"], C["accent"], 0.10)
+            else:
+                fill = C["panel"]
+            canvas.create_rectangle(0, y0, width, y0 + self.ROW_H - 1, fill=fill, outline="")
+            canvas.create_line(0, y0 + self.ROW_H - 1, width, y0 + self.ROW_H - 1,
+                               fill=C["border_dim"], width=1)
+            if key == self._value:
+                fg = C["accent"]
+            elif index == self._popup_index:
+                fg = C["text"]
+            else:
+                fg = C["text_dim"]
+            canvas.create_text(11, y0 + self.ROW_H // 2, anchor="w", text=label,
+                               fill=fg, font=self._font)
+            if key == self._value:
+                canvas.create_text(width - 11, y0 + self.ROW_H // 2, anchor="e", text="✓",
+                                   fill=C["accent"], font=self._font)
+
+    def _popup_index_at(self, y: int) -> int:
+        if y < 0:
+            return -1
+        index = int(y // self.ROW_H)
+        return index if 0 <= index < len(self._items) else -1
+
+    def _popup_motion(self, event) -> None:
+        self._popup_highlight(self._popup_index_at(event.y))
+
+    def _popup_highlight(self, index: int) -> None:
+        if index != self._popup_index:
+            self._popup_index = index
+            self._popup_draw()
+
+    def _popup_click(self, event) -> None:
+        index = self._popup_index_at(event.y)
+        if 0 <= index < len(self._items):
+            self._apply(self._items[index][0])
+        else:
+            self._close_popup()
+
+    def _apply(self, value) -> None:
+        self._close_popup()
+        if value == self._value:
+            return
+        self._value = value
+        self._draw()
+        if self._on_change is not None:
+            try:
+                self._on_change(value)
+            except Exception:
+                pass
+
+    def _close_popup(self) -> None:
+        popup = self._popup
+        self._popup, self._popup_canvas, self._popup_index = None, None, -1
+        if popup is not None:
+            try:
+                popup.grab_release()
+            except Exception:
+                pass
+            try:
+                popup.destroy()
+            except Exception:
+                pass
+        self._draw()

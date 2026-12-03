@@ -15,6 +15,11 @@ TIME_COLUMN = "开始时间"
 STATION_COLUMN = "基站地址"
 NUMBER_COLUMN = "本方号码"
 
+#: V2.0 新增：结果第 5 列，该合并组包含的不同原始写法数（1 = 未合并）。
+MERGE_COLUMN = "合并地址写法数"
+
+VERSION = "2.0"
+
 TIME_FMT = "%Y-%m-%d %H:%M:%S"
 
 _WS = re.compile(r"\s+")

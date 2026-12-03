@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers=(2, 0, 0, 0),
+    prodvers=(2, 0, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', '济宁经侦'),
             StringStruct('FileDescription', '话单基站时空碰撞分析系统'),
-            StringStruct('FileVersion', '1.0.0.0'),
+            StringStruct('FileVersion', '2.0.0.0'),
             StringStruct('InternalName', '话单基站时空碰撞分析系统'),
             StringStruct('LegalCopyright', '© 2026 济宁经侦 田成'),
-            StringStruct('OriginalFilename', '话单基站时空碰撞分析系统V1.0.exe'),
+            StringStruct('OriginalFilename', '话单基站时空碰撞分析系统V2.0.exe'),
             StringStruct('ProductName', '话单基站时空碰撞分析系统'),
-            StringStruct('ProductVersion', '1.0.0.0'),
+            StringStruct('ProductVersion', '2.0.0.0'),
           ],
         )
       ]

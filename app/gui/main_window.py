@@ -20,7 +20,7 @@ from .theme import (APP_SIGNATURE, APP_TITLE, APP_VERSION, C, apply_theme, blend
                     draw_corner_brackets, draw_hairline, draw_tech_grid,
                     draw_vertical_gradient, mono, style_entry, ui)
 from .widgets import (DropZone, FileListView, LogConsole, NeonProgress, StatTile,
-                      TechButton, TechPanel)
+                      TechButton, TechDropdown, TechPanel)
 
 POLL_MS = 80
 MIN_MINUTES, MAX_MINUTES = 1, 1440
@@ -33,6 +33,12 @@ STAGE_LABELS = {
     "read": "读取话单数据",
     "time": "解析开始时间",
     "dedup": "全字段去重",
+    "normalize": "清洗基站地址（删除括号内容）",
+    "address": "清洗基站地址（删除括号内容）",
+    "station": "合并同一站点写法",
+    "merge": "合并同一站点写法",
+    "analyze": "时间窗碰撞分析",
+    "collision": "时间窗碰撞分析",
     "export": "导出结果 Excel",
 }
 STAGE_SPANS = {
@@ -40,8 +46,25 @@ STAGE_SPANS = {
     "read": (0.02, 0.62),
     "time": (0.62, 0.72),
     "dedup": (0.72, 0.80),
-    "export": (0.80, 1.0),
+    "normalize": (0.72, 0.78),
+    "address": (0.72, 0.78),
+    "station": (0.78, 0.84),
+    "merge": (0.78, 0.84),
+    "analyze": (0.84, 0.90),
+    "collision": (0.84, 0.90),
+    "export": (0.90, 1.0),
 }
+
+# 灵敏度档位：优先读 app.address 的定义，模块缺失时用下面这份内置兜底，界面照常可用。
+FALLBACK_MATCH_MODES = ("strict", "standard", "loose")
+FALLBACK_MATCH_LABELS = {"strict": "严格", "standard": "标准", "loose": "宽松"}
+FALLBACK_MATCH_MODE = "standard"
+MATCH_MODE_HINTS = {
+    "strict": "只删掉括号内容后精确比对：最保守，不做模糊匹配。",
+    "standard": "实体包含 + 相似度 ≥ 0.86：能认出省略省市、括号详情的同一站（推荐）。",
+    "loose": "实体包含 + 相似度 ≥ 0.78：宁多勿漏，可能把相邻楼栋并到一起，需人工复核。",
+}
+MERGE_COLUMN_FALLBACK = "合并地址写法数"
 
 
 class _Cancelled(Exception):
@@ -166,21 +189,87 @@ def is_write_denied(exc) -> bool:
     return False
 
 
-def build_request_fields(job_request_cls, paths, minutes, numbers, out_path) -> dict:
-    """按引擎实际支持的字段构造 JobRequest，兼容尚未加入 allow_output_fallback 的版本。"""
+def _address_api():
+    """惰性加载 app.address；开发期或裁剪版缺失时返回 None，绝不影响界面启动。"""
+    try:
+        import importlib
+        return importlib.import_module("app.address")
+    except Exception:
+        return None
+
+
+def match_mode_table():
+    """返回 ([(档位, 中文标签), ...], 默认档位, 来源说明)。
+
+    app.address 缺失或残缺时退化为内置三档（严格/标准/宽松），默认标准。
+    """
+    api = _address_api()
+    modes, default, source = None, "", ""
+    if api is not None:
+        source = "app.address"
+        try:
+            modes = [str(item) for item in (getattr(api, "MATCH_MODES", ()) or ())]
+        except Exception:
+            modes = None
+        try:
+            default = str(getattr(api, "DEFAULT_MATCH_MODE", "") or "")
+        except Exception:
+            default = ""
+    modes = [item for item in (modes or []) if item]
+    if not modes:
+        modes = list(FALLBACK_MATCH_MODES)
+    if default not in modes:
+        default = FALLBACK_MATCH_MODE if FALLBACK_MATCH_MODE in modes else modes[0]
+    return [(mode, FALLBACK_MATCH_LABELS.get(mode, mode)) for mode in modes], default, source
+
+
+def merge_column_name() -> str:
+    """结果第 5 列的列名：优先取 app.address.MERGE_COLUMN，缺失时用内置常量。"""
+    api = _address_api()
+    if api is not None:
+        try:
+            name = str(getattr(api, "MERGE_COLUMN", "") or "").strip()
+            if name:
+                return name
+        except Exception:
+            pass
+    return MERGE_COLUMN_FALLBACK
+
+
+def result_column_names(minutes) -> list:
+    """结果列顺序：基站地址 / N分钟号码数量 / 开始时间 / 本方号码 / 合并地址写法数。"""
+    try:
+        from app.spec import COLLISION_COLUMN, NUMBER_COLUMN, STATION_COLUMN, TIME_COLUMN
+        names = [STATION_COLUMN, COLLISION_COLUMN(minutes), TIME_COLUMN, NUMBER_COLUMN]
+    except Exception:
+        names = ["基站地址", "%d分钟内同时出现的目标号码数量" % minutes,
+                 "开始时间", "本方号码"]
+    names.append(merge_column_name())
+    return names
+
+
+def job_request_field_names(job_request_cls) -> set:
+    try:
+        import dataclasses
+        return {item.name for item in dataclasses.fields(job_request_cls)}
+    except Exception:
+        return set()
+
+
+def build_request_fields(job_request_cls, paths, minutes, numbers, out_path,
+                         match_mode: str = "") -> dict:
+    """按引擎实际支持的字段构造 JobRequest，兼容尚未加入 V2 字段的版本。"""
     fields = {
         "paths": list(paths),
         "window_minutes": minutes,
         "min_numbers": numbers,
         "out_path": out_path,
     }
-    try:
-        import dataclasses
-        names = {item.name for item in dataclasses.fields(job_request_cls)}
-    except Exception:
-        names = set(fields)
+    names = job_request_field_names(job_request_cls) or set(fields)
     if "allow_output_fallback" in names:
         fields["allow_output_fallback"] = True
+    if "match_mode" in names and match_mode:
+        fields["match_mode"] = match_mode
     return fields
 
 
@@ -291,6 +380,11 @@ class MainWindow(tk.Tk):
         self._out_notes = []
         self._requested_out = ""
         self._fallback_notice = ""
+        self._mode_options, self._default_mode, self._mode_source = match_mode_table()
+        self._requested_mode = self._default_mode
+        self._last_minutes = 5
+        self._mode_notes_shown = False
+        self._last_overall = 0.0
 
         apply_theme(self)
         self._init_window()
@@ -298,6 +392,8 @@ class MainWindow(tk.Tk):
         self._refresh_file_list()
         self._log("SYS", "%s %s 启动完成" % (APP_TITLE, APP_VERSION))
         self._log("SYS", "运行模式：单机离线分析 · 全程不发起任何网络连接")
+        self._log_match_ready()
+        self._log_merge_column_state()
         self._log_output_ready()
         self.after(POLL_MS, self._pump)
         self.after(300, self._install_dnd)
@@ -425,9 +521,22 @@ class MainWindow(tk.Tk):
         tk.Label(body, text="个（2 ~ 50）", bg=C["panel"], fg=C["text_mute"],
                  font=ui(8)).grid(row=1, column=2, sticky="w")
 
-        label("输出路径", 2)
+        label("灵敏度", 2)
+        self.dropdown_mode = TechDropdown(
+            body, self._mode_options, value=self._default_mode, width=112, height=26,
+            on_change=self._on_mode_changed)
+        self.dropdown_mode.grid(row=2, column=1, sticky="w", padx=(8, 6), pady=6)
+        tk.Label(body, text="档（默认%s）" % self._mode_label(self._default_mode),
+                 bg=C["panel"], fg=C["text_mute"],
+                 font=ui(8)).grid(row=2, column=2, sticky="w")
+        self.mode_hint = tk.Label(
+            body, text=self._mode_hint(self._default_mode), bg=C["panel"],
+            fg=C["accent_dim"], font=ui(8), anchor="w", justify="left", wraplength=400)
+        self.mode_hint.grid(row=3, column=0, columnspan=3, sticky="w", pady=(0, 2))
+
+        label("输出路径", 4)
         out_wrap = tk.Frame(body, bg=C["panel"])
-        out_wrap.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=6)
+        out_wrap.grid(row=4, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=6)
         out_wrap.grid_columnconfigure(0, weight=1)
         self.entry_out = tk.Entry(out_wrap, textvariable=self.var_out)
         style_entry(self.entry_out)
@@ -438,9 +547,10 @@ class MainWindow(tk.Tk):
         self.btn_browse.grid(row=0, column=1, padx=(6, 0))
 
         tk.Label(body, text="提示：默认保存在程序所在目录的「碰撞结果」子目录；若被安全软件（火绒/360）拦截会自动改存到可写目录并在日志提示。"
-                            "结果为同一基站、同一时间窗内出现的多个不同本方号码，按号码数量降序、开始时间升序排列。",
+                            "结果为同一站点、同一时间窗内出现的多个不同本方号码，按号码数量降序、开始时间升序排列；"
+                            "结果第 5 列为「" + merge_column_name() + "」（1 = 该地址未与其他写法合并）。",
                  bg=C["panel"], fg=C["text_mute"], font=ui(8), anchor="w", justify="left",
-                 wraplength=400).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+                 wraplength=400).grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
     def _build_monitor_panel(self, parent) -> None:
         panel = TechPanel(parent, "执行监控", "PROCESS MONITOR")
@@ -497,14 +607,18 @@ class MainWindow(tk.Tk):
             ("dedup_rows", "去重后行数", C["accent2"]),
             ("dropped_bad", "异常时间丢弃", C["warn"]),
             ("station_groups", "基站分组", C["accent"]),
+            ("merged_stations", "合并后站点数", C["accent2"]),
             ("result_rows", "结果行数", C["ok"]),
             ("elapsed", "耗时", C["accent2"]),
         ]
         self.tiles = {}
+        columns = 4
         for i, (key, caption, accent) in enumerate(specs):
-            tiles.grid_columnconfigure(i, weight=1, uniform="tile")
+            row, col = divmod(i, columns)
+            tiles.grid_columnconfigure(col, weight=1, uniform="tile")
             tile = StatTile(tiles, caption, accent=accent)
-            tile.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0))
+            tile.grid(row=row, column=col, sticky="nsew",
+                      padx=(0 if col == 0 else 6, 0), pady=(0 if row == 0 else 6, 0))
             self.tiles[key] = tile
 
         bottom = tk.Frame(body, bg=C["panel"])
@@ -875,6 +989,119 @@ class MainWindow(tk.Tk):
         self._log("INFO", "新路径已复制到剪贴板，可直接粘贴使用。")
         return alt
 
+    # --------------------------------------------------------------- 灵敏度档位
+    def _mode_label(self, mode) -> str:
+        for key, label in self._mode_options:
+            if key == mode:
+                return label
+        return FALLBACK_MATCH_LABELS.get(str(mode), str(mode) or "标准")
+
+    def _mode_hint(self, mode) -> str:
+        return MATCH_MODE_HINTS.get(str(mode), "该档位由引擎 app.address 定义，含义见引擎说明。")
+
+    def _on_mode_changed(self, value) -> None:
+        mode = str(value or "")
+        valid = [key for key, _label in self._mode_options]
+        if mode not in valid:
+            mode = self._default_mode
+        try:
+            self.mode_hint.configure(text=self._mode_hint(mode))
+        except Exception:
+            pass
+        self._log("INFO", "灵敏度已切换为「%s」：%s" % (self._mode_label(mode), self._mode_hint(mode)))
+
+    def _current_match_mode(self) -> str:
+        """取当前档位，非法值一律回退为标准并记日志。"""
+        try:
+            raw = str(self.dropdown_mode.get_value() or "").strip()
+        except Exception:
+            raw = ""
+        valid = [key for key, _label in self._mode_options]
+        if raw in valid:
+            return raw
+        fallback = self._default_mode if self._default_mode in valid else FALLBACK_MATCH_MODE
+        if fallback not in valid:
+            fallback = valid[0] if valid else FALLBACK_MATCH_MODE
+        self._log("WARN", "灵敏度档位取值非法（当前为「%s」），已回退为「%s」。"
+                  % (raw or "空", self._mode_label(fallback)))
+        try:
+            self.dropdown_mode.set_value(fallback)
+        except Exception:
+            pass
+        return fallback
+
+    def _log_match_ready(self) -> None:
+        modes = [key for key, _label in self._mode_options]
+        if self._mode_source:
+            self._log("INFO", "灵敏度三档：%s（默认「%s」）—— %s"
+                      % (" / ".join(self._mode_label(m) for m in modes),
+                         self._mode_label(self._default_mode),
+                         self._mode_hint(self._default_mode)))
+            return
+        self._log("WARN", "灵敏度模块 app.address 尚未就绪：下拉框先使用内置三档"
+                          "（严格 / 标准 / 宽松），默认标准，界面与其余功能不受影响。")
+        self._log("INFO", "说明：若当前引擎不接受 match_mode 参数，三档结果会与严格档一致。")
+
+    def _log_merge_stats(self, result, minutes: int = 5, v2_engine: bool = True) -> None:
+        """打印引擎回传的地址合并统计；引擎未提供时只提示，不报错。"""
+        raw_groups = getattr(result, "station_groups_raw", None)
+        merged_groups = getattr(result, "station_groups", None)
+        engine_mode = getattr(result, "match_mode", None)
+        if raw_groups is None and not v2_engine:
+            self._log("WARN", "当前引擎仍为 V1：不做地址合并、也没有合并统计；"
+                              "升级到 V2 后此处会打印「N 种写法 → M 个站点，合并 K 组」。")
+            return
+        if raw_groups is None and merged_groups is None:
+            self._log("WARN", "引擎未回传地址合并统计（JobResult 缺少 station_groups_raw / station_groups），"
+                              "摘要卡片按引擎现有返回值显示。")
+            return
+        if raw_groups is None:
+            raw_groups = merged_groups
+        try:
+            raw_i, merged_i = int(raw_groups), int(merged_groups)
+        except Exception:
+            self._log("WARN", "地址合并统计格式异常（%r → %r），已跳过显示。" % (raw_groups, merged_groups))
+            return
+        groups = max(0, raw_i - merged_i)
+        self._log("OK", "地址合并：%d 种写法 → %d 个站点，合并 %d 组" % (raw_i, merged_i, groups))
+        if not groups and v2_engine:
+            self._log("INFO", "本次没有可合并的地址写法（灵敏度「%s」）。" % self._mode_label(self._requested_mode))
+        if engine_mode:
+            engine_text = str(engine_mode)
+            if self._requested_mode and engine_text != self._requested_mode:
+                self._log("WARN", "引擎回传档位「%s」与界面所选「%s」不一致，请确认引擎版本。"
+                          % (self._mode_label(engine_text), self._mode_label(self._requested_mode)))
+            else:
+                self._log("INFO", "合并口径：%s（%s）" % (self._mode_label(engine_text), engine_text))
+
+    def _log_result_columns(self, minutes: int = 5, v2_engine: bool = True) -> None:
+        merge_name = merge_column_name()
+        if not v2_engine:
+            self._log("WARN", "当前引擎仍为 V1 输出（4 列，尚无「%s」）；"
+                              "引擎升级到 V2 后第 5 列自动出现，界面无需再改。" % merge_name)
+            return
+        names = result_column_names(minutes)
+        self._log("INFO", "结果列（共 %d 列）：%s"
+                  % (len(names), " / ".join(str(name) for name in names)))
+        index = names.index(merge_name) + 1 if merge_name in names else 5
+        self._log("INFO", "第 %d 列为「%s」：该合并组包含的不同原始写法数量，1 表示未合并。"
+                  % (index, merge_name))
+
+    def _log_merge_column_state(self) -> None:
+        """启动时说明第 5 列的来源：spec/app.address 已定义常量，引擎按常量输出。"""
+        merge_name = merge_column_name()
+        try:
+            from app.spec import MERGE_COLUMN as _SPEC_MERGE
+            defined = str(_SPEC_MERGE) == merge_name
+        except Exception:
+            defined = False
+        if defined:
+            self._log("INFO", "结果第 5 列为「%s」：由 app.spec.MERGE_COLUMN 定义，合并后自动填充。"
+                      % merge_name)
+        else:
+            self._log("WARN", "结果第 5 列「%s」的列名常量尚未在 app.spec / app.address 中定义，"
+                              "界面暂用内置名称；引擎就绪后自动对齐。" % merge_name)
+
     # ------------------------------------------------------------------ 校验
     def _validate(self):
         if self._running:
@@ -928,21 +1155,27 @@ class MainWindow(tk.Tk):
         out_path = self._confirm_output_target(out_path)
         if not out_path:
             return
+        mode = self._current_match_mode()
+        self._requested_mode = mode
+        self._last_minutes = minutes
         self._requested_out = out_path
         self._last_out = out_path
         self._cancel.clear()
         self._last_stage = ""
+        self._last_overall = 0.0
         self._set_running(True)
         self.stage_label.configure(text="正在启动分析引擎…")
         self._log("STAGE", "任务开始：%d 个文件 · 时间区间 %d 分钟 · 同基站号码阈值 %d 个"
                   % (len(paths), minutes, numbers))
+        self._log("INFO", "灵敏度档位：%s（%s）—— %s"
+                  % (self._mode_label(mode), mode, self._mode_hint(mode)))
         self._log("INFO", "输出目标：%s" % out_path)
         self._worker = threading.Thread(
-            target=self._work, args=(paths, minutes, numbers, out_path),
+            target=self._work, args=(paths, minutes, numbers, out_path, mode),
             name="analysis-worker", daemon=True)
         self._worker.start()
 
-    def _work(self, paths, minutes, numbers, out_path) -> None:
+    def _work(self, paths, minutes, numbers, out_path, match_mode="") -> None:
         """工作线程主体：只做计算与入队，绝不触碰任何控件。"""
         put = self._events.put
         try:
@@ -959,13 +1192,19 @@ class MainWindow(tk.Tk):
                 return
 
             put(("log", "OK", "分析引擎加载成功：%s.%s" % (run_job.__module__, run_job.__name__)))
+            names = job_request_field_names(JobRequest)
+            if names and "match_mode" not in names:
+                put(("log", "WARN",
+                     "当前引擎版本不接受灵敏度参数（JobRequest 无 match_mode 字段），"
+                     "本次按引擎自身口径分析；参数升级后三档才会真正生效。"))
 
             def on_progress(stage, done, total, **extra):
                 if self._cancel.is_set():
                     raise _Cancelled()
                 put(("progress", str(stage or ""), int(done or 0), int(total or 0), extra))
 
-            request = JobRequest(**build_request_fields(JobRequest, paths, minutes, numbers, out_path))
+            request = JobRequest(**build_request_fields(
+                JobRequest, paths, minutes, numbers, out_path, match_mode))
             result = run_job(request, progress=on_progress)
             if self._cancel.is_set():
                 put(("cancelled",))
@@ -1031,8 +1270,12 @@ class MainWindow(tk.Tk):
                 if target:
                     self._log("OK", "已自动改存：%s" % target)
             ratio = (done / total) if total else 0.0
-            low, high = STAGE_SPANS.get(stage, (0.0, 1.0))
-            overall = low + (high - low) * ratio
+            span = STAGE_SPANS.get(stage)
+            if span is None:
+                span = STAGE_SPANS.get(self._last_stage, (0.0, 1.0))
+            low, high = span
+            overall = max(self._last_overall, low + (high - low) * ratio)
+            self._last_overall = overall
             self.progress.set_value(overall)
             self.pct_label.configure(text="%d %%" % int(round(overall * 100)))
             label = STAGE_LABELS.get(stage, stage) or "分析中…"
@@ -1062,10 +1305,17 @@ class MainWindow(tk.Tk):
             raw = getattr(result, name, None)
             return default if raw is None else raw
 
+        v2_engine = (getattr(result, "station_groups_raw", None) is not None
+                     or getattr(result, "match_mode", None) is not None)
+        raw_groups = getattr(result, "station_groups_raw", None)
+        merged_groups = getattr(result, "station_groups", None)
         self.tiles["input_rows"].set_value(_fmt_int(value("input_rows")))
         self.tiles["dedup_rows"].set_value(_fmt_int(value("dedup_rows")))
         self.tiles["dropped_bad"].set_value(_fmt_int(value("dropped_bad_time")))
-        self.tiles["station_groups"].set_value(_fmt_int(value("station_groups")))
+        self.tiles["station_groups"].set_value(
+            _fmt_int(raw_groups if raw_groups is not None else merged_groups))
+        self.tiles["merged_stations"].set_value(
+            _fmt_int(merged_groups if merged_groups is not None else raw_groups))
         self.tiles["result_rows"].set_value(_fmt_int(value("result_rows")))
         elapsed = getattr(result, "elapsed", None)
         self.tiles["elapsed"].set_value("%.1f s" % elapsed if isinstance(elapsed, (int, float)) else "—")
@@ -1089,6 +1339,8 @@ class MainWindow(tk.Tk):
                   % (_fmt_int(value("input_rows")), _fmt_int(value("dedup_rows")),
                      _fmt_int(value("result_rows")),
                      ("%.2f 秒" % elapsed) if isinstance(elapsed, (int, float)) else "未知"))
+        self._log_merge_stats(result, minutes=self._last_minutes, v2_engine=v2_engine)
+        self._log_result_columns(self._last_minutes, v2_engine=v2_engine)
         skipped = getattr(result, "sheets_skipped", None) or []
         if skipped:
             self._log("WARN", "跳过 %d 个工作表：%s" % (len(skipped), "、".join(str(s) for s in skipped[:10])))
@@ -1097,7 +1349,7 @@ class MainWindow(tk.Tk):
         for note in (getattr(result, "output_notes", None) or []):
             self._log("WARN", "引擎提示：%s" % note)
         self.status_label.configure(text="分析完成（已自动改存）" if moved else "分析完成")
-        self._announce_done(out_path, value("result_rows"), moved)
+        self._announce_done(out_path, value("result_rows"), moved, v2_engine)
 
     def _elapsed_path_text(self, out_path) -> str:
         if not out_path:
@@ -1118,10 +1370,19 @@ class MainWindow(tk.Tk):
         except Exception:
             return out_path != asked
 
-    def _announce_done(self, out_path, result_rows, moved: bool = False) -> None:
+    def _announce_done(self, out_path, result_rows, moved: bool = False,
+                       v2_engine: bool = True) -> None:
         note = ("提示：原目录被安全软件拦截，结果已自动改存到可写位置。\n\n" if moved else "")
-        text = ("分析完成，结果已导出。\n\n%s结果行数：%s\n文件：%s\n\n是否现在打开输出文件夹？"
-                % (note, _fmt_int(result_rows), out_path or "（引擎未返回路径）"))
+        if v2_engine:
+            columns_note = ("结果列共 %d 列，第 5 列为「%s」（1 = 该地址未与其他写法合并）\n"
+                            % (len(result_column_names(self._last_minutes)), merge_column_name()))
+        else:
+            columns_note = ("当前引擎仍为 V1 输出（4 列），第 5 列「%s」将在引擎升级后自动出现\n"
+                            % merge_column_name())
+        text = ("分析完成，结果已导出。\n\n%s结果行数：%s\n灵敏度：%s\n%s文件：%s\n\n"
+                "是否现在打开输出文件夹？"
+                % (note, _fmt_int(result_rows), self._mode_label(self._requested_mode),
+                   columns_note, out_path or "（引擎未返回路径）"))
         try:
             if messagebox.askyesno(APP_TITLE, text, parent=self):
                 self._open_output_dir()
@@ -1187,6 +1448,10 @@ class MainWindow(tk.Tk):
         self.btn_cancel.set_state("normal" if running else "disabled")
         for button in (self.btn_add, self.btn_remove, self.btn_clear, self.btn_browse):
             button.set_state("disabled" if running else "normal")
+        try:
+            self.dropdown_mode.set_state("disabled" if running else "normal")
+        except Exception:
+            pass
         lamp_color = C["warn"] if running else C["ok"]
         self.lamp.itemconfig(self._lamp_id, fill=lamp_color,
                              outline=blend(lamp_color, "#FFFFFF", 0.4))

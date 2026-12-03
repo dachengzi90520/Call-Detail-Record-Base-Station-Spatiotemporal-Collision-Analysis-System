@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import engine, exporter, loader, paths
-from .spec import COLLISION_COLUMN, NUMBER_COLUMN, STATION_COLUMN, TIME_COLUMN
+from .address import DEFAULT_MATCH_MODE, MATCH_MODES
+from .spec import COLLISION_COLUMN, MERGE_COLUMN, NUMBER_COLUMN, STATION_COLUMN, TIME_COLUMN
 
 LOCK_PREFIX = "~$"
 OUTPUT_FALLBACK_STAGE = "output_fallback"
@@ -22,6 +23,8 @@ class JobRequest:
     min_numbers: int = 2
     out_path: str = ""
     allow_output_fallback: bool = True
+    #: 地址归组灵敏度：strict / standard / loose（默认 standard）。
+    match_mode: str = DEFAULT_MATCH_MODE
 
 
 @dataclass
@@ -32,7 +35,17 @@ class JobResult:
     dropped_empty_station: int = 0
     sheets_read: int = 0
     sheets_skipped: list = field(default_factory=list)
+    #: 合并后的站点组数。
     station_groups: int = 0
+    #: 合并前的不同基站写法数。
+    station_groups_raw: int = 0
+    #: 发生过合并的组数与涉及写法数。
+    station_merged_groups: int = 0
+    station_merged_writings: int = 0
+    #: 地址归组自身耗时（秒）。
+    merge_elapsed: float = 0.0
+    #: 实际使用的灵敏度档位。
+    match_mode: str = DEFAULT_MATCH_MODE
     result_rows: int = 0
     elapsed: float = 0.0
     out_path: str = ""
@@ -173,13 +186,19 @@ def _execute(req: JobRequest, progress=None):
 
     out_path, notes, fallback = _plan_output(req, progress)
 
+    match_mode = getattr(req, "match_mode", DEFAULT_MATCH_MODE) or DEFAULT_MATCH_MODE
+
     df, load_stats = loader.read_all_with_stats(paths_in, progress=progress)
-    result, analyze_stats = engine.analyze_with_stats(df, req.window_minutes, req.min_numbers)
+    result, analyze_stats = engine.analyze_with_stats(
+        df, req.window_minutes, req.min_numbers, match_mode=match_mode)
 
     meta = {
         "files": len(paths_in),
         "window_minutes": req.window_minutes,
         "min_numbers": req.min_numbers,
+        "match_mode": match_mode,
+        "station_groups_raw": analyze_stats.station_groups,
+        "station_groups": analyze_stats.station_groups_after,
         "result_rows": result.height,
     }
     final_path, export_notes, export_fallback = _export_result(
@@ -192,7 +211,12 @@ def _execute(req: JobRequest, progress=None):
         dropped_empty_station=analyze_stats.dropped_empty_station,
         sheets_read=load_stats.sheets_read,
         sheets_skipped=list(load_stats.sheets_skipped),
-        station_groups=analyze_stats.station_groups,
+        station_groups=analyze_stats.station_groups_after,
+        station_groups_raw=analyze_stats.station_groups,
+        station_merged_groups=analyze_stats.station_merged_groups,
+        station_merged_writings=analyze_stats.station_merged_writings,
+        merge_elapsed=analyze_stats.merge_elapsed,
+        match_mode=match_mode,
         result_rows=result.height,
         elapsed=time.perf_counter() - started,
         out_path=final_path,
@@ -214,6 +238,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--window", type=int, default=5, help="时间窗口（分钟，默认 5）")
     parser.add_argument("--min", dest="min_numbers", type=int, default=2, help="同站同时出现的号码数量阈值（默认 2）")
     parser.add_argument("--out", default="", help="输出 xlsx 路径")
+    parser.add_argument("--match", dest="match_mode", choices=list(MATCH_MODES),
+                        default=DEFAULT_MATCH_MODE,
+                        help="地址归组灵敏度（默认 %s）" % DEFAULT_MATCH_MODE)
     parser.add_argument("--progress", action="store_true", help="打印进度")
     parser.add_argument("--no-output-fallback", dest="allow_output_fallback", action="store_false",
                         help="输出目录不可写时不要自动换目录")
@@ -234,6 +261,7 @@ def cli_main(argv=None) -> int:
         min_numbers=args.min_numbers,
         out_path=args.out,
         allow_output_fallback=args.allow_output_fallback,
+        match_mode=args.match_mode,
     )
     job, result = _execute(req, progress=progress if args.progress else None)
 
@@ -243,7 +271,12 @@ def cli_main(argv=None) -> int:
     print("dropped_empty_station=%d" % job.dropped_empty_station)
     print("sheets_read=%d" % job.sheets_read)
     print("sheets_skipped=%s" % (job.sheets_skipped or "无"))
+    print("match_mode=%s" % job.match_mode)
+    print("station_groups_raw=%d" % job.station_groups_raw)
     print("station_groups=%d" % job.station_groups)
+    print("station_merged_groups=%d" % job.station_merged_groups)
+    print("station_merged_writings=%d" % job.station_merged_writings)
+    print("merge_elapsed=%.3fs" % job.merge_elapsed)
     print("result_rows=%d" % job.result_rows)
     print("elapsed=%.3fs" % job.elapsed)
     print("out_path=%s" % job.out_path)
@@ -252,7 +285,6 @@ def cli_main(argv=None) -> int:
         print("output_note=%s" % note)
 
     head = result.head(5)
-    columns = [STATION_COLUMN, COLLISION_COLUMN(args.window), TIME_COLUMN, NUMBER_COLUMN]
     print("column_names=%s" % head.columns)
     for row in head.iter_rows():
         print(" | ".join("" if cell is None else str(cell) for cell in row))
