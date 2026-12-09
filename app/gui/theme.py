@@ -7,8 +7,8 @@ from tkinter import font as tkfont
 from tkinter import ttk
 
 APP_TITLE = "话单基站时空碰撞分析系统"
-APP_VERSION = "V2.0"
-APP_SIGNATURE = "话单基站时空碰撞分析系统 V2.0　© 2026 济宁经侦 田成"
+APP_VERSION = "V2.0.1"
+APP_SIGNATURE = "话单基站时空碰撞分析系统 V2.0.1　© 2026 济宁经侦 田成"
 
 C = {
     "bg": "#05080F",

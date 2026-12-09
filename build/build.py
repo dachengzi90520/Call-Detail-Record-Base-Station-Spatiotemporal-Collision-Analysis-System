@@ -1,4 +1,4 @@
-r"""话单基站时空碰撞分析系统 V2.0 —— 打包脚本（一条命令、可重复执行、幂等）。
+r"""话单基站时空碰撞分析系统 V2.0.1 —— 打包脚本（一条命令、可重复执行、幂等）。
 
 用法：
     D:\python312\python.exe build\build.py
@@ -25,7 +25,7 @@ SPEC = os.path.join(BUILD, "app.spec")
 ICON = os.path.join(BUILD, "icon.ico")
 VERSION_FILE = os.path.join(BUILD, "version_info.txt")
 
-NAME = "话单基站时空碰撞分析系统V2.0"
+NAME = "话单基站时空碰撞分析系统V2.0.1"
 RELEASE = os.path.join(ROOT, "发布")
 TMP = os.path.join(ROOT, ".tmp")
 WORK = os.path.join(TMP, "pybuild")
@@ -37,8 +37,8 @@ README = os.path.join(RELEASE, "使用说明.txt")
 
 VERSION_TEXT = """VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(2, 0, 0, 0),
-    prodvers=(2, 0, 0, 0),
+    filevers=(2, 0, 1, 0),
+    prodvers=(2, 0, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -54,12 +54,12 @@ VERSION_TEXT = """VSVersionInfo(
           [
             StringStruct('CompanyName', '济宁经侦'),
             StringStruct('FileDescription', '话单基站时空碰撞分析系统'),
-            StringStruct('FileVersion', '2.0.0.0'),
+            StringStruct('FileVersion', '2.0.1.0'),
             StringStruct('InternalName', '话单基站时空碰撞分析系统'),
             StringStruct('LegalCopyright', '© 2026 济宁经侦 田成'),
-            StringStruct('OriginalFilename', '话单基站时空碰撞分析系统V2.0.exe'),
+            StringStruct('OriginalFilename', '话单基站时空碰撞分析系统V2.0.1.exe'),
             StringStruct('ProductName', '话单基站时空碰撞分析系统'),
-            StringStruct('ProductVersion', '2.0.0.0'),
+            StringStruct('ProductVersion', '2.0.1.0'),
           ],
         )
       ]
@@ -69,13 +69,13 @@ VERSION_TEXT = """VSVersionInfo(
 )
 """
 
-README_TEXT = """话单基站时空碰撞分析系统 V2.0　　　© 2026 济宁经侦 田成
+README_TEXT = """话单基站时空碰撞分析系统 V2.0.1　　　© 2026 济宁经侦 田成
 
 一、双击哪个
-1. 推荐：双击「发布\\文件夹版\\话单基站时空碰撞分析系统V2.0.exe」。
+1. 推荐：双击「发布\\文件夹版\\话单基站时空碰撞分析系统V2.0.1.exe」。
    同目录下的 _internal 文件夹是运行必需文件：不要删除、不要改名，
    也不要只单独拷贝这一个 exe。
-2. 备用：双击「发布\\单文件版\\话单基站时空碰撞分析系统V2.0.exe」，只有一个 exe，方便拷贝；首次启动需要自解压，比文件夹版慢（约 5～15 秒）。
+2. 备用：双击「发布\\单文件版\\话单基站时空碰撞分析系统V2.0.1.exe」，只有一个 exe，方便拷贝；首次启动需要自解压，比文件夹版慢（约 5～15 秒）。
 
 二、参数是什么（界面上）
 - 时间区间：默认 5 分钟（1～1440）。判定「同时出现」允许的时间跨度，越小越严格。
@@ -83,6 +83,7 @@ README_TEXT = """话单基站时空碰撞分析系统 V2.0　　　© 2026 济�
 - 灵敏度：V2 新增的三档下拉框，怎么选看第一节，默认「标准」。
 - 输出路径：默认存在本程序所在文件夹的「碰撞结果」子文件夹里（没有会自动建），文件名 话单碰撞分析_年月日_时分秒.xlsx；也可点「浏览…」自己选别的位置。
 - 数据输入：把 xlsx 文件拖进窗口，或点「＋ 添加文件」（可一次多选、可加多次）。
+- 表头只需 3 列必需（开始时间/本方号码/基站地址），IMSI/IMEI/LAC/CI 等整列缺失也能分析。
 
 三、灵敏度三档（V2 新增：地址多像才算同一个基站）
 - 严格：去掉括号后完全一样才算同一个站，最保守，绝不误合并，结果最少。
@@ -102,8 +103,7 @@ README_TEXT = """话单基站时空碰撞分析系统 V2.0　　　© 2026 济�
 
 六、结果在哪（重要，先看这一段）
 - 真实路径以日志里的「结果文件：…」为准，完成后可点「打开输出文件夹」直接定位。
-- 默认输出目录是「程序所在目录\\碰撞结果」子文件夹（不存在会自动创建）。
-  这样定是因为：火绒、360 等安全软件会拦住陌生程序往桌面、文档里写。
+- 默认输出目录是「程序所在目录\\碰撞结果」子文件夹（不存在会自动创建）；这样定是因为火绒、360 等安全软件会拦住陌生程序往桌面、文档里写。
 - 万一目标目录被安全软件拦住，程序会「自动改存」到能写的地方，
   并在日志和结果摘要里写明「已自动改存：<真实路径>」，结果不会丢。
 - 想直接存到桌面：先把本程序加入火绒/360 的信任区（白名单），再点「浏览…」选桌面。
@@ -126,12 +126,84 @@ def rmtree(path: str) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+def rmtree_clean(path: str, what: str) -> None:
+    """清空目录；删不干净就立刻报错——宁可不构建，也不留下半残目录。"""
+    if not os.path.isdir(path):
+        return
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        raise SystemExit(
+            "清理失败：%s 删不掉，构建已中止（不留下半残目录）。\n"
+            "多为文件被占用（Excel、资源管理器、安全软件实时防护正在使用），"
+            "请关闭相关窗口或稍等几秒后重跑。\n路径：%s\n原因：%s"
+            % (what, path, exc))
+
+
+def clear_dir(path: str, what: str) -> None:
+    """只清空目录内容，保留目录本身。
+
+    资源管理器、安全软件实时防护、工作区监视器会持有目录句柄，导致目录本身
+    删不掉（WinError 32）。这种情况下继续用原目录、把内容清干净即可，既不留
+    旧产物，也不会把发布目录删成半残目录。
+    """
+    if not os.path.isdir(path):
+        return
+    for name in os.listdir(path):
+        target = os.path.join(path, name)
+        try:
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target)
+            else:
+                os.remove(target)
+        except OSError as exc:
+            raise SystemExit(
+                "清理失败：%s 删不掉，构建已中止（不留下半残目录）。\n"
+                "多为文件被占用（Excel、资源管理器、安全软件实时防护正在使用），"
+                "请关闭相关窗口后重跑。\n路径：%s\n原因：%s"
+                % (what, target, exc))
+
+
+def clear_release() -> None:
+    """清掉 发布 下所有旧产物；容器目录本身可能是被占用的，只清内容。"""
+    if not os.path.isdir(RELEASE):
+        return
+    for name in os.listdir(RELEASE):
+        target = os.path.join(RELEASE, name)
+        if os.path.isdir(target) and not os.path.islink(target):
+            clear_dir(target, "旧产物")
+        else:
+            try:
+                os.remove(target)
+            except OSError as exc:
+                raise SystemExit(
+                    "清理失败：旧产物删不掉，构建已中止（不留下半残目录）。\n"
+                    "路径：%s\n原因：%s" % (target, exc))
+
+
 def move(src: str, dst: str) -> None:
-    rmtree(dst)
-    if os.path.isfile(dst):
-        os.remove(dst)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.move(src, dst)
+    """把 src（文件或目录）就位到 dst；dst 目录已存在且删不掉时，按内容合并。"""
+    if not os.path.isdir(src):
+        if os.path.isfile(dst):
+            os.remove(dst)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.move(src, dst)
+        return
+    if not os.path.isdir(dst):
+        if os.path.isfile(dst):
+            os.remove(dst)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.move(src, dst)
+        return
+    clear_dir(dst, "目标目录")
+    for name in os.listdir(src):
+        inner = os.path.join(dst, name)
+        if os.path.isdir(inner):
+            rmtree(inner)
+        elif os.path.isfile(inner):
+            os.remove(inner)
+        shutil.move(os.path.join(src, name), inner)
+    rmtree(src)
 
 
 def dir_size(path: str) -> tuple:
@@ -299,8 +371,8 @@ def main(argv=None) -> int:
     say("Python ：%s" % sys.executable)
 
     if not keep:
-        rmtree(RELEASE)
-        rmtree(WORK)
+        clear_release()
+        rmtree_clean(WORK, "构建工作区")
     for folder in ("文件夹版", "单文件版", "logs", "verify"):
         os.makedirs(os.path.join(RELEASE, folder) if folder in ("文件夹版", "单文件版")
                     else os.path.join(WORK, folder), exist_ok=True)

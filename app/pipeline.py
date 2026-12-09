@@ -10,7 +10,8 @@ from datetime import datetime
 
 from . import engine, exporter, loader, paths
 from .address import DEFAULT_MATCH_MODE, MATCH_MODES
-from .spec import COLLISION_COLUMN, MERGE_COLUMN, NUMBER_COLUMN, STATION_COLUMN, TIME_COLUMN
+from .spec import (COLLISION_COLUMN, COLUMNS, MERGE_COLUMN, NUMBER_COLUMN, REQUIRED_COLUMNS,
+                   STATION_COLUMN, TIME_COLUMN)
 
 LOCK_PREFIX = "~$"
 OUTPUT_FALLBACK_STAGE = "output_fallback"
@@ -35,6 +36,10 @@ class JobResult:
     dropped_empty_station: int = 0
     sheets_read: int = 0
     sheets_skipped: list = field(default_factory=list)
+    #: 本次数据里缺失的可选列名（去重，按 COLUMNS 顺序）；已按空值处理。
+    optional_missing_columns: list = field(default_factory=list)
+    #: 面向用户的中文告警（按文件聚合）。
+    warnings: list = field(default_factory=list)
     #: 合并后的站点组数。
     station_groups: int = 0
     #: 合并前的不同基站写法数。
@@ -178,6 +183,15 @@ def _error_text(error) -> str:
     return text
 
 
+def _no_sheet_message(paths_in, load_stats) -> str:
+    """sheets_read == 0 时的中文失败原因：说明必需列要求，并附前 3 条跳过原因。"""
+    reasons = list(load_stats.sheets_skipped)
+    head = "；".join(reasons[:3]) if reasons else "未发现任何 sheet"
+    return ("没有任何 sheet 被读取：本次共 %d 个文件、%d 个 sheet 被跳过。"
+            "原因：各 sheet 表头缺少必需列（%s）或文件无法打开。前 3 条跳过原因：%s"
+            % (len(paths_in), len(reasons), "、".join(REQUIRED_COLUMNS), head))
+
+
 def _execute(req: JobRequest, progress=None):
     started = time.perf_counter()
     paths_in = collect_inputs(req.paths)
@@ -189,6 +203,8 @@ def _execute(req: JobRequest, progress=None):
     match_mode = getattr(req, "match_mode", DEFAULT_MATCH_MODE) or DEFAULT_MATCH_MODE
 
     df, load_stats = loader.read_all_with_stats(paths_in, progress=progress)
+    if load_stats.sheets_read == 0:
+        raise OSError(_no_sheet_message(paths_in, load_stats))
     result, analyze_stats = engine.analyze_with_stats(
         df, req.window_minutes, req.min_numbers, match_mode=match_mode)
 
@@ -204,6 +220,9 @@ def _execute(req: JobRequest, progress=None):
     final_path, export_notes, export_fallback = _export_result(
         result, out_path, req, meta, progress)
 
+    optional_missing = [name for name in COLUMNS
+                        if any(name in columns for columns in load_stats.optional_missing.values())]
+
     job = JobResult(
         input_rows=load_stats.input_rows,
         dedup_rows=load_stats.dedup_rows,
@@ -211,6 +230,8 @@ def _execute(req: JobRequest, progress=None):
         dropped_empty_station=analyze_stats.dropped_empty_station,
         sheets_read=load_stats.sheets_read,
         sheets_skipped=list(load_stats.sheets_skipped),
+        optional_missing_columns=optional_missing,
+        warnings=list(load_stats.warnings),
         station_groups=analyze_stats.station_groups_after,
         station_groups_raw=analyze_stats.station_groups,
         station_merged_groups=analyze_stats.station_merged_groups,
@@ -271,6 +292,8 @@ def cli_main(argv=None) -> int:
     print("dropped_empty_station=%d" % job.dropped_empty_station)
     print("sheets_read=%d" % job.sheets_read)
     print("sheets_skipped=%s" % (job.sheets_skipped or "无"))
+    print("optional_missing_columns=%s" % (",".join(job.optional_missing_columns) or "无"))
+    print("warnings=%s" % (job.warnings or "无"))
     print("match_mode=%s" % job.match_mode)
     print("station_groups_raw=%d" % job.station_groups_raw)
     print("station_groups=%d" % job.station_groups)

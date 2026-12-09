@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 import fastexcel
 import polars as pl
 
-from .spec import COLUMNS, TIME_COLUMN, TIME_FMT, parse_time
+from .spec import COLUMNS, REQUIRED_COLUMNS, TIME_COLUMN, TIME_FMT, parse_time
 
 
 @dataclass
@@ -17,6 +17,10 @@ class LoadStats:
     dropped_bad_time: int = 0
     sheets_read: int = 0
     sheets_skipped: list = field(default_factory=list)
+    #: 文件名 -> 该文件缺失的可选列（按 COLUMNS 顺序去重）；每个文件只记一条。
+    optional_missing: dict = field(default_factory=dict)
+    #: 面向用户的中文告警，按文件聚合。
+    warnings: list = field(default_factory=list)
 
 
 def enumerate_sheets(path) -> list:
@@ -27,6 +31,23 @@ def enumerate_sheets(path) -> list:
 
 def _empty_frame() -> pl.DataFrame:
     return pl.DataFrame({name: pl.Series(name, [], dtype=pl.Utf8) for name in COLUMNS})
+
+
+def _fill_optional(df: pl.DataFrame):
+    """可选列缺失时按空值补齐（整列 Utf8 null），返回 (DataFrame, 缺失列名列表)。"""
+    missing = [name for name in COLUMNS if name not in df.columns]
+    if missing:
+        df = df.with_columns([pl.lit(None, dtype=pl.Utf8).alias(name) for name in missing])
+    return df, missing
+
+
+def _aggregate_optional_missing(stats: LoadStats) -> None:
+    """把按 sheet 收集的缺失列按文件聚合成一条告警。"""
+    for file_name, columns in stats.optional_missing.items():
+        ordered = [name for name in COLUMNS if name in columns]
+        stats.optional_missing[file_name] = ordered
+        stats.warnings.append("%s 缺少可选列 %s（已按空值处理，不影响分析）"
+                              % (file_name, ",".join(ordered)))
 
 
 def _as_utf8(df: pl.DataFrame) -> pl.DataFrame:
@@ -80,13 +101,22 @@ def read_all_with_stats(paths, progress=None):
                 progress("read", done, total)
             continue
 
-        missing = [name for name in COLUMNS if name not in df.columns]
-        if missing:
-            stats.sheets_skipped.append("%s 表头缺少列 %s" % (tag, ",".join(missing)))
+        missing_required = [name for name in REQUIRED_COLUMNS if name not in df.columns]
+        if missing_required:
+            stats.sheets_skipped.append("%s 表头缺少必需列 %s（已跳过该 sheet）"
+                                        % (tag, ",".join(missing_required)))
             done += 1
             if progress:
                 progress("read", done, total)
             continue
+
+        df, missing_optional = _fill_optional(df)
+        if missing_optional:
+            file_name = os.path.basename(path)
+            known = stats.optional_missing.setdefault(file_name, [])
+            for name in missing_optional:
+                if name not in known:
+                    known.append(name)
 
         df = _as_utf8(df)
         stats.input_rows += df.height
@@ -96,6 +126,8 @@ def read_all_with_stats(paths, progress=None):
         done += 1
         if progress:
             progress("read", done, total)
+
+    _aggregate_optional_missing(stats)
 
     if not frames:
         stats.dedup_rows = 0

@@ -1348,6 +1348,11 @@ class MainWindow(tk.Tk):
             self._log("OK", "结果文件：%s" % out_path)
         for note in (getattr(result, "output_notes", None) or []):
             self._log("WARN", "引擎提示：%s" % note)
+        for warning in (getattr(result, "warnings", None) or []):
+            self._log("WARN", "读取提示：%s" % warning)
+        missing_optional = list(getattr(result, "optional_missing_columns", None) or [])
+        if missing_optional:
+            self._log("WARN", "本次缺少可选列：%s（已按空值处理）" % ",".join(missing_optional))
         self.status_label.configure(text="分析完成（已自动改存）" if moved else "分析完成")
         self._announce_done(out_path, value("result_rows"), moved, v2_engine)
 

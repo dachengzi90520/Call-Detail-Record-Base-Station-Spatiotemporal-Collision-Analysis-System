@@ -4,6 +4,9 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+#: V2.0.1 放宽表头校验：只有这三列齐全的 sheet 才会被读取，其余列缺失按空值补齐。
+REQUIRED_COLUMNS = ("开始时间", "本方号码", "基站地址")
+
 COLUMNS = [
     "备注", "开始时间", "本方号码", "本方归属地", "IMSI", "IMEI", "LAC", "CI", "事件类型",
     "基站经度", "基站纬度", "基站地址", "活动地区", "对方号码", "对方归属地", "运营商代码",
@@ -18,7 +21,7 @@ NUMBER_COLUMN = "本方号码"
 #: V2.0 新增：结果第 5 列，该合并组包含的不同原始写法数（1 = 未合并）。
 MERGE_COLUMN = "合并地址写法数"
 
-VERSION = "2.0"
+VERSION = "2.0.1"
 
 TIME_FMT = "%Y-%m-%d %H:%M:%S"
 
